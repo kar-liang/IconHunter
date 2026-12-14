@@ -304,6 +304,37 @@ struct SearchView: View {
     }
 }
 
+
+struct CountryPickerView: View {
+    @Binding var selection: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            ForEach(Countries.all) { country in
+                Button {
+                    selection = country.code
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(country.name)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text(country.code)
+                            .foregroundStyle(.secondary)
+                        if selection == country.code {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.tint)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("商店地区")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct FavoritesView: View {
     @Environment(IconStore.self) private var store
 
