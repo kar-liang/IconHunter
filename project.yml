@@ -1,0 +1,35 @@
+name: IconHunter
+options:
+  bundleIdPrefix: com.karliang
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  IconHunter:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    resources:
+      - Assets.xcassets
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: 图标猎手
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSPhotoLibraryAddUsageDescription: 保存获取到的 App 图标到相册
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.karliang.iconhunter
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGNING_ALLOWED: "NO"
