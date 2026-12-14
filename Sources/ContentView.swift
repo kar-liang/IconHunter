@@ -316,6 +316,13 @@ struct SettingsView: View {
     @AppStorage("defaultIconSize") private var iconSize = 1024
     @AppStorage("roundedPreview") private var roundedPreview = false
 
+    private var appVersionText: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "-"
+        let build = info?["CFBundleVersion"] as? String ?? "-"
+        return "\(version)（\(build)）"
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -375,7 +382,7 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    LabeledContent("版本", value: "1.1.0")
+                    LabeledContent("版本", value: appVersionText)
                 } header: {
                     Text("关于")
                 }

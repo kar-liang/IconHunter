@@ -6,8 +6,8 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.1.1"
+    CURRENT_PROJECT_VERSION: "3"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -16,12 +16,13 @@ targets:
     platform: iOS
     sources:
       - Sources
-    resources:
       - Assets.xcassets
     info:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: 图标猎手
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
