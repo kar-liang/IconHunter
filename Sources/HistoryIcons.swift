@@ -23,7 +23,7 @@ struct HistoricalIcon: Identifiable, Codable, Hashable {
     var lastDate: Date?
     var source: IconSource
 
-    var id: String { iconURLString }
+    var id: String { "\(iconURLString)|\(firstDate?.timeIntervalSince1970 ?? 0)|\(versions.first ?? "")" }
     var iconURL: URL? { URL(string: iconURLString) }
 
     func sizedURL(_ size: Int) -> URL? {
