@@ -23,6 +23,23 @@ struct AppDetailView: View {
             VStack(spacing: 14) {
                 iconCard
                 actionCard
+                NavigationLink {
+                    HistoryIconsView(app: app, country: country)
+                } label: {
+                    HStack {
+                        Label("历史图标", systemImage: "clock.arrow.circlepath")
+                        Spacer()
+                        Text("历代版本图标")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(14)
+                    .glassCard(cornerRadius: 18, interactive: true)
+                }
+                .buttonStyle(.plain)
                 if let artistId = app.artistId {
                     NavigationLink {
                         DeveloperAppsView(artistId: artistId, developerName: app.developerName,
