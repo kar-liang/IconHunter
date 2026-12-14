@@ -1,4 +1,5 @@
 import SwiftUI
+import Photos
 
 struct HistoryIconsView: View {
     let app: AppResult
@@ -21,7 +22,11 @@ struct HistoryIconsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if isLoading {
                     VStack(spacing: 10) {
-                        ProgressView(value: progressTotal > 0 ? Double(progressDone) / Double(progressTotal) : nil)
+                        if progressTotal > 0 {
+                            ProgressView(value: Double(progressDone), total: Double(progressTotal))
+                        } else {
+                            ProgressView()
+                        }
                         Text(progressTotal > 0
                              ? "正在抓取存档… \(progressDone)/\(progressTotal)"
                              : "正在查询存档…")
@@ -158,7 +163,7 @@ struct HistoricalIconDetailView: View {
     @State private var size = 1024
     @State private var isSaving = false
     @State private var message: String?
-    @State private var shareItem: ShareItem?
+    @State private var shareFile: ShareFile?
 
     var body: some View {
         ScrollView {
@@ -242,8 +247,8 @@ struct HistoricalIconDetailView: View {
         }
         .navigationTitle("历史图标")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $shareItem) { item in
-            ShareSheet(items: [item.image])
+        .sheet(item: $shareFile) { file in
+            ActivityView(items: [file.url])
         }
     }
 
@@ -259,8 +264,15 @@ struct HistoricalIconDetailView: View {
             message = "图片下载失败，请重试"
             return
         }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            message = "没给相册权限，去设置里打开"
+            return
+        }
         do {
-            try await PhotoSaver.save(image)
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAsset(from: image)
+            }
             message = "已保存到相册"
         } catch {
             message = "保存失败：\(error.localizedDescription)"
@@ -268,11 +280,19 @@ struct HistoricalIconDetailView: View {
     }
 
     private func share() async {
-        guard let data = await currentImageData(), let image = UIImage(data: data) else {
+        guard let data = await currentImageData() else {
             message = "图片下载失败，请重试"
             return
         }
-        shareItem = ShareItem(image: image)
+        let name = "\(app.trackName)-history-icon-\(size).png"
+            .replacingOccurrences(of: "/", with: "-")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try data.write(to: url)
+            shareFile = ShareFile(url: url)
+        } catch {
+            message = "分享准备失败，请重试"
+        }
     }
 }
 

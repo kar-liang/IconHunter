@@ -183,7 +183,8 @@ struct HistoryIconService {
         }
 
         // 当前版本图标兜底
-        if let asset = Self.assetBase(from: app.artworkUrl512) {
+        if let rawArtwork = app.artworkUrl512 ?? app.artworkUrl100,
+           let asset = Self.assetBase(from: rawArtwork) {
             let url = "https://is1-ssl.mzstatic.com/image/thumb/\(asset)/1024x1024bb.jpg"
             let date = app.currentVersionReleaseDate.flatMap { HistoryDateParser.parse($0) }
             observations.append(Observation(
