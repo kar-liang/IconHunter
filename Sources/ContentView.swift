@@ -80,15 +80,23 @@ struct SearchView: View {
     @State private var isLoading = false
     @State private var errorText: String?
     @State private var hasSearched = false
+    @State private var lastQuery = ""
+    @FocusState private var searchFocused: Bool
 
     private let api = APIClient()
     private var platform: Platform { Platform(rawValue: platformRaw) ?? .iphone }
+    private let suggestions = ["淘宝", "微信", "支付宝", "抖音", "小红书", "哔哩哔哩", "网易云音乐", "高德地图"]
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    searchCard
                     controlCard
+
+                    if query.isEmpty && results.isEmpty && !isLoading {
+                        suggestionCard
+                    }
 
                     if isLoading {
                         HStack(spacing: 10) {
@@ -128,12 +136,86 @@ struct SearchView: View {
                 .padding(.bottom, 24)
             }
             .navigationTitle("图标猎手")
-            .searchable(text: $query, prompt: "App 名称、链接或 Bundle ID")
-            .onSubmit(of: .search) { runSearch() }
             .navigationDestination(for: AppResult.self) { app in
                 AppDetailView(app: app)
             }
+            .task(id: query) { await debouncedSearch() }
+            .onChange(of: country) { rerunIfNeeded() }
+            .onChange(of: platformRaw) { rerunIfNeeded() }
         }
+    }
+
+    private var searchCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("搜索 App 名称，如：淘宝", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                    .onSubmit { runSearch() }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        results = []
+                        hasSearched = false
+                        errorText = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+
+            Button {
+                runSearch()
+            } label: {
+                Label("搜索", systemImage: "magnifyingglass")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
+
+            Text("直接输入 App 名称就能搜；粘贴 App Store 链接、数字 ID 或 Bundle ID 也能解析。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .glassCard(cornerRadius: 20)
+    }
+
+    private var suggestionCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("热门搜索")
+                .font(.subheadline.weight(.semibold))
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], alignment: .leading, spacing: 8) {
+                ForEach(suggestions, id: \.self) { name in
+                    Button {
+                        query = name
+                        runSearch()
+                    } label: {
+                        Text(name)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            .glassEffect(.regular.interactive(), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .glassCard(cornerRadius: 20)
     }
 
     private var controlCard: some View {
@@ -163,7 +245,7 @@ struct SearchView: View {
             Button {
                 pasteAndResolve()
             } label: {
-                Label("粘贴链接 / Bundle ID 解析", systemImage: "link")
+                Label("粘贴剪贴板链接解析", systemImage: "link")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.glass)
@@ -172,9 +254,25 @@ struct SearchView: View {
         .glassCard(cornerRadius: 20)
     }
 
+    private func debouncedSearch() async {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        try? await Task.sleep(nanoseconds: 450_000_000)
+        guard !Task.isCancelled else { return }
+        await perform(text)
+    }
+
+    private func rerunIfNeeded() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        lastQuery = ""
+        Task { await perform(text) }
+    }
+
     private func runSearch() {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        searchFocused = false
         Task { await perform(text) }
     }
 
@@ -189,6 +287,9 @@ struct SearchView: View {
 
     @MainActor
     private func perform(_ text: String) async {
+        let key = "\(text)|\(country)|\(platformRaw)"
+        guard key != lastQuery else { return }
+        lastQuery = key
         isLoading = true
         errorText = nil
         hasSearched = true
@@ -197,42 +298,9 @@ struct SearchView: View {
         } catch {
             results = []
             errorText = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            lastQuery = ""
         }
         isLoading = false
-    }
-}
-
-struct CountryPickerView: View {
-    @Binding var selection: String
-    @State private var search = ""
-
-    var filtered: [StoreCountry] {
-        if search.isEmpty { return Countries.all }
-        return Countries.all.filter {
-            $0.name.localizedCaseInsensitiveContains(search) || $0.code.localizedCaseInsensitiveContains(search)
-        }
-    }
-
-    var body: some View {
-        List(filtered) { country in
-            Button {
-                selection = country.code
-            } label: {
-                HStack {
-                    Text(country.name)
-                    Text(country.code)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if selection == country.code {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(.tint)
-                    }
-                }
-            }
-            .foregroundStyle(.primary)
-        }
-        .searchable(text: $search, prompt: "地区名称或代码")
-        .navigationTitle("商店地区")
     }
 }
 

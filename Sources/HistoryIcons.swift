@@ -4,25 +4,28 @@ import ImageIO
 enum IconSource: String, Codable {
     case legacy
     case wayback
+    case current
 
     var title: String {
         switch self {
         case .legacy: return "Legacy 存档"
         case .wayback: return "Wayback 存档"
+        case .current: return "当前版本"
         }
     }
 }
 
 struct HistoricalIcon: Identifiable, Codable, Hashable {
     var iconURLString: String
-    var version: String?
-    var date: Date?
+    /// 使用这张图标的全部版本（按时间先后）
+    var versions: [String]
+    var firstDate: Date?
+    var lastDate: Date?
     var source: IconSource
 
     var id: String { iconURLString }
     var iconURL: URL? { URL(string: iconURLString) }
 
-    /// mzstatic 链接可改尺寸段取大图；Legacy 的直链图保持原样。
     func sizedURL(_ size: Int) -> URL? {
         guard iconURLString.contains("mzstatic.com") else { return iconURL }
         let replaced = iconURLString.replacingOccurrences(
@@ -32,66 +35,36 @@ struct HistoricalIcon: Identifiable, Codable, Hashable {
 
     var isResizable: Bool { iconURLString.contains("mzstatic.com") }
 
-    /// 去掉尺寸段后的资产标识，用于跨源去重。
     var assetKey: String {
         iconURLString.replacingOccurrences(
             of: #"/\d+x\d+bb[^/]*$"#, with: "", options: .regularExpression)
     }
 
-    var dateText: String? {
-        guard let date else { return nil }
+    var versionSpanText: String {
+        guard let first = versions.first else { return "存档图标" }
+        if versions.count == 1 { return "v\(first)" }
+        return "v\(first) – v\(versions.last ?? first)"
+    }
+
+    var dateRangeText: String? {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyy-MM-dd"
-        return fmt.string(from: date)
-    }
-
-    var year: Int? {
-        guard let date else { return nil }
-        return Calendar(identifier: .gregorian).component(.year, from: date)
-    }
-
-    var label: String {
-        if let version { return "v\(version)" }
-        if let dateText { return dateText }
-        return "存档图标"
-    }
-}
-
-// MARK: - Legacy Store
-
-private struct LegacyAppResponse: Decodable {
-    var appStoreId: String?
-    var name: String?
-    var iconUrl: String?
-    var versions: [LegacyVersion]?
-}
-
-private struct LegacyVersion: Decodable {
-    var version: String?
-    var iconUrl: String?
-    var releaseDate: String?
-    var releasedAt: String?
-    var date: String?
-    var firstSeenAt: String?
-    var capturedAt: String?
-    var copies: [LegacyCopy]?
-
-    var anyDate: Date? {
-        for raw in [releaseDate, releasedAt, date, firstSeenAt, capturedAt] {
-            if let raw, let parsed = HistoryDateParser.parse(raw) { return parsed }
+        switch (firstDate, lastDate) {
+        case let (f?, l?) where f != l:
+            return "\(fmt.string(from: f)) ~ \(fmt.string(from: l))"
+        case let (f?, _):
+            return fmt.string(from: f)
+        case let (nil, l?):
+            return fmt.string(from: l)
+        default:
+            return nil
         }
-        return nil
     }
-}
 
-private struct LegacyCopy: Decodable {
-    var ipaId: String?
-    var iconUrl: String?
-}
-
-private struct LegacyCopyDetail: Decodable {
-    var iconUrl: String?
-    var copy: LegacyCopy?
+    var isRecentYear: Bool {
+        guard let ref = lastDate ?? firstDate else { return false }
+        return ref >= Date().addingTimeInterval(-366 * 24 * 3600)
+    }
 }
 
 enum HistoryDateParser {
@@ -109,125 +82,146 @@ enum HistoryDateParser {
     }
 }
 
+// MARK: - Legacy models
+
+private struct LegacyVersionsResponse: Decodable {
+    var data: [LegacyVersion]?
+    var nextUrl: String?
+}
+
+private struct LegacyVersion: Decodable {
+    var version: String?
+    var releaseDate: String?
+    var estimatedReleaseDate: String?
+    var copies: [LegacyCopy]?
+
+    var date: Date? {
+        if let releaseDate, let d = HistoryDateParser.parse(releaseDate) { return d }
+        if let estimatedReleaseDate, let d = HistoryDateParser.parse(estimatedReleaseDate) { return d }
+        return nil
+    }
+}
+
+private struct LegacyCopy: Decodable {
+    var ipaId: String?
+}
+
+private struct LegacyCopyDetail: Decodable {
+    var copy: LegacyCopyBody?
+    var binary: LegacyBinary?
+    var iconUrl: String?
+}
+
+private struct LegacyCopyBody: Decodable {
+    var binary: LegacyBinary?
+    var iconUrl: String?
+}
+
+private struct LegacyBinary: Decodable {
+    var iconUrl: String?
+}
+
 // MARK: - Service
 
 struct HistoryIconService {
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
-        config.httpAdditionalHeaders = ["User-Agent": "IconHunter/1.1 (iOS; personal icon archive client)"]
+        config.httpAdditionalHeaders = ["User-Agent": "IconHunter/1.2 (iOS; personal icon archive client)"]
         return URLSession(configuration: config)
     }()
 
-    func fetch(app: AppResult, country: String) async -> [HistoricalIcon] {
-        async let legacy = legacyIcons(trackId: app.trackId)
-        async let wayback = waybackIcons(trackId: app.trackId, country: country)
-        let (legacyResult, waybackResult) = await (legacy, wayback)
-
-        // Wayback 是主源（1024 大图、覆盖新 App）；Legacy 只补 Wayback 没覆盖到的年份/版本
-        let waybackYears = Set(waybackResult.compactMap(\.year))
-        let waybackVersions = Set(waybackResult.compactMap(\.version))
-        var merged = waybackResult
-        var seen = Set(waybackResult.map(\.assetKey))
-        for icon in legacyResult {
-            let yearCovered = icon.year.map { waybackYears.contains($0) } ?? false
-            let versionCovered = icon.version.map { waybackVersions.contains($0) } ?? false
-            if yearCovered || versionCovered { continue }
-            if seen.insert(icon.assetKey).inserted {
-                merged.append(icon)
-            }
-        }
-        merged.sort { a, b in
-            switch (a.date, b.date) {
-            case let (da?, db?): return da > db
-            case (_?, nil): return true
-            case (nil, _?): return false
-            case (nil, nil): return (a.version ?? "") > (b.version ?? "")
-            }
-        }
-        return merged
+    private struct Observation {
+        var sortKey: Date
+        var date: Date?
+        var version: String?
+        var assetKey: String
+        var url: String
+        var source: IconSource
     }
 
-    // MARK: Legacy
-
-    private func legacyIcons(trackId: Int) async -> [HistoricalIcon] {
-        guard let url = URL(string: "https://legacystore.app/api/v1/apps/\(trackId)"),
-              let (data, response) = try? await session.data(from: url),
-              let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            return []
+    func fetch(app: AppResult, country: String,
+               progress: (@MainActor (Int, Int) -> Void)? = nil) async -> [HistoricalIcon] {
+        // 先收集计划：Wayback 近一年快照 + 更早年份快照 + Legacy 版本列表
+        let snapshots = await plannedSnapshots(trackId: app.trackId, country: country)
+        let legacyVersions = await legacyVersionList(trackId: app.trackId)
+        let copyPlan = plannedCopyFetches(versions: legacyVersions)
+        let total = snapshots.count + copyPlan.count + 1
+        var done = 0
+        func tick() async {
+            done += 1
+            await progress?(done, total)
         }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        guard let app = try? decoder.decode(LegacyAppResponse.self, from: data) else { return [] }
 
-        // 实测：App 层 icon_url 可能是 1×1 占位图，不采用；图标在 copy 详情里
-        let versions = app.versions ?? []
-        var icons: [HistoricalIcon] = []
-        var needDetail: [(version: LegacyVersion, copyId: String)] = []
-        for version in versions.reversed() {
-            if let iconUrl = version.iconUrl ?? version.copies?.first(where: { $0.iconUrl != nil })?.iconUrl {
-                icons.append(HistoricalIcon(iconURLString: iconUrl, version: version.version,
-                                            date: version.anyDate, source: .legacy))
-            } else if let copyId = version.copies?.first?.ipaId {
-                needDetail.append((version, copyId))
+        var observations: [Observation] = []
+
+        // Wayback：逐快照提取（近一年每个存档到的版本都取）
+        for snap in snapshots {
+            if let found = await artwork(from: snap), let date = snap.date {
+                observations.append(Observation(
+                    sortKey: date, date: date, version: found.version,
+                    assetKey: found.asset, url: found.url, source: .wayback))
+            }
+            await tick()
+        }
+
+        // Legacy：逐版本取图标（覆盖到的 App 是真正的每版本图标）
+        let waybackVersions = Set(observations.compactMap(\.version))
+        for item in copyPlan {
+            if let version = item.version.version, waybackVersions.contains(version) {
+                await tick()
+                continue
+            }
+            if let iconUrl = await legacyCopyIcon(copyId: item.copyId),
+               await isRealImage(iconUrl) {
+                observations.append(Observation(
+                    sortKey: item.sortKey, date: item.version.date,
+                    version: item.version.version,
+                    assetKey: iconUrl, url: iconUrl, source: .legacy))
+            }
+            await tick()
+        }
+
+        // 当前版本图标兜底
+        if let asset = Self.assetBase(from: app.artworkUrl512) {
+            let url = "https://is1-ssl.mzstatic.com/image/thumb/\(asset)/1024x1024bb.jpg"
+            let date = app.currentVersionReleaseDate.flatMap { HistoryDateParser.parse($0) }
+            observations.append(Observation(
+                sortKey: date ?? Date(), date: date, version: app.version,
+                assetKey: asset, url: url, source: .current))
+        }
+        await tick()
+
+        return Self.group(observations)
+    }
+
+    /// 按时间排序后，把连续使用同一张图标的版本合并成一条（版本清单保留全部）。
+    private static func group(_ observations: [Observation]) -> [HistoricalIcon] {
+        let sorted = observations.sorted { $0.sortKey < $1.sortKey }
+        var groups: [HistoricalIcon] = []
+        for obs in sorted {
+            if var last = groups.last, last.assetKey == obs.assetKey {
+                if let v = obs.version, !last.versions.contains(v) {
+                    last.versions.append(v)
+                }
+                if let d = obs.date {
+                    if last.firstDate == nil { last.firstDate = d }
+                    last.lastDate = d
+                }
+                if obs.source == .wayback { last.source = .wayback }
+                groups[groups.count - 1] = last
+            } else {
+                groups.append(HistoricalIcon(
+                    iconURLString: obs.url,
+                    versions: obs.version.map { [$0] } ?? [],
+                    firstDate: obs.date, lastDate: obs.date,
+                    source: obs.source))
             }
         }
-
-        let sampled = Self.sample(needDetail, maxCount: 24)
-        for item in sampled {
-            if let iconUrl = await legacyCopyIcon(copyId: item.copyId) {
-                icons.append(HistoricalIcon(iconURLString: iconUrl, version: item.version.version,
-                                            date: item.version.anyDate, source: .legacy))
-            }
-        }
-
-        var seen = Set<String>()
-        let deduped = icons.filter { seen.insert($0.assetKey).inserted }
-        // 过滤 1×1 占位图：下载验像素尺寸
-        var validated: [HistoricalIcon] = []
-        for icon in deduped {
-            if await isRealImage(icon.iconURLString) {
-                validated.append(icon)
-            }
-        }
-        return validated
+        return groups.reversed()
     }
 
-    private func legacyCopyIcon(copyId: String) async -> String? {
-        guard let url = URL(string: "https://legacystore.app/api/v1/copies/\(copyId)"),
-              let (data, response) = try? await session.data(from: url),
-              let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            return nil
-        }
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        guard let detail = try? decoder.decode(LegacyCopyDetail.self, from: data) else { return nil }
-        return detail.iconUrl ?? detail.copy?.iconUrl
-    }
-
-    private func isRealImage(_ urlString: String) async -> Bool {
-        guard let url = URL(string: urlString),
-              let (data, response) = try? await session.data(from: url),
-              let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = props[kCGImagePropertyPixelWidth] as? Int else {
-            return false
-        }
-        return width > 8
-    }
-
-    private static func sample<T>(_ items: [T], maxCount: Int) -> [T] {
-        guard items.count > maxCount, maxCount > 1 else { return items }
-        var picked: [T] = []
-        let step = Double(items.count - 1) / Double(maxCount - 1)
-        for i in 0..<maxCount {
-            picked.append(items[Int((Double(i) * step).rounded())])
-        }
-        return picked
-    }
-
-    // MARK: Wayback
+    // MARK: Wayback planning
 
     private struct Snapshot {
         var timestamp: String
@@ -236,8 +230,7 @@ struct HistoryIconService {
         var date: Date? { HistoryDateParser.parse(timestamp) }
     }
 
-    private func waybackIcons(trackId: Int, country: String) async -> [HistoricalIcon] {
-        // 实测：四种 URL 形式缺一不可（itunes 形式 2016–2021 断档，要靠 cn 形式补）
+    private func plannedSnapshots(trackId: Int, country: String) async -> [Snapshot] {
         let cc = country.lowercased()
         let candidates = [
             "itunes.apple.com/app/id\(trackId)",
@@ -245,47 +238,60 @@ struct HistoryIconService {
             "apps.apple.com/app/id\(trackId)",
             "apps.apple.com/\(cc)/app/id\(trackId)",
         ]
-        var snapshots: [Snapshot] = []
-        for candidate in candidates {
-            snapshots += await cdxSnapshots(url: candidate)
-        }
-        guard !snapshots.isEmpty else { return [] }
+        let yearAgo = Date().addingTimeInterval(-366 * 24 * 3600)
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd"
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        let fromParam = fmt.string(from: yearAgo)
 
-        // 每年取一个：优先 200 快照，其次 301（回放时自动跟随到目标捕获）
+        var recent: [Snapshot] = []
+        var older: [Snapshot] = []
+        for candidate in candidates {
+            recent += await cdxSnapshots(url: candidate, collapse: "timestamp:8", from: fromParam, limit: 500)
+            older += await cdxSnapshots(url: candidate, collapse: "timestamp:6", from: nil, limit: 500)
+        }
+
+        // 近一年：按天去重（优先 200），全部保留（上限 60，超出均匀抽样）
+        var byDay: [String: Snapshot] = [:]
+        for snap in recent.sorted(by: { $0.timestamp < $1.timestamp }) {
+            let day = String(snap.timestamp.prefix(8))
+            if let existing = byDay[day] {
+                if existing.status != "200" && snap.status == "200" { byDay[day] = snap }
+            } else {
+                byDay[day] = snap
+            }
+        }
+        var recentPicked = byDay.values.sorted { $0.timestamp < $1.timestamp }
+        if recentPicked.count > 60 {
+            recentPicked = Self.sample(recentPicked, maxCount: 60)
+        }
+
+        // 更早：每年取一个（优先 200）
         var byYear: [String: Snapshot] = [:]
-        for snap in snapshots.sorted(by: { $0.timestamp < $1.timestamp }) {
+        for snap in older.sorted(by: { $0.timestamp < $1.timestamp }) {
+            guard let date = snap.date, date < yearAgo else { continue }
             let year = String(snap.timestamp.prefix(4))
             if let existing = byYear[year] {
-                if existing.status != "200" && snap.status == "200" {
-                    byYear[year] = snap
-                }
+                if existing.status != "200" && snap.status == "200" { byYear[year] = snap }
             } else {
                 byYear[year] = snap
             }
         }
-        let yearly = byYear.values.sorted { $0.timestamp < $1.timestamp }
-
-        var icons: [HistoricalIcon] = []
-        for snap in yearly {
-            if let found = await artwork(from: snap) {
-                icons.append(HistoricalIcon(iconURLString: found.url, version: found.version,
-                                            date: snap.date, source: .wayback))
-            }
-        }
-        var seen = Set<String>()
-        return icons.filter { seen.insert($0.assetKey).inserted }
+        return (byYear.values.sorted { $0.timestamp < $1.timestamp } + recentPicked)
     }
 
-    private func cdxSnapshots(url: String) async -> [Snapshot] {
+    private func cdxSnapshots(url: String, collapse: String, from: String?, limit: Int) async -> [Snapshot] {
         var comps = URLComponents(string: "https://web.archive.org/cdx/search/cdx")
-        comps?.queryItems = [
+        var items = [
             URLQueryItem(name: "url", value: url),
             URLQueryItem(name: "output", value: "json"),
             URLQueryItem(name: "fl", value: "timestamp,original,statuscode"),
             URLQueryItem(name: "filter", value: "statuscode:(200|301)"),
-            URLQueryItem(name: "collapse", value: "timestamp:6"),
-            URLQueryItem(name: "limit", value: "500"),
+            URLQueryItem(name: "collapse", value: collapse),
+            URLQueryItem(name: "limit", value: String(limit)),
         ]
+        if let from { items.append(URLQueryItem(name: "from", value: from)) }
+        comps?.queryItems = items
         guard let requestURL = comps?.url,
               let (data, response) = try? await session.data(from: requestURL),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
@@ -299,7 +305,7 @@ struct HistoryIconService {
         }
     }
 
-    private func artwork(from snapshot: Snapshot) async -> (url: String, version: String?)? {
+    private func artwork(from snapshot: Snapshot) async -> (url: String, asset: String, version: String?)? {
         let replay = "https://web.archive.org/web/\(snapshot.timestamp)id_/\(snapshot.original)"
         guard let url = URL(string: replay),
               let (data, response) = try? await session.data(from: url),
@@ -307,15 +313,12 @@ struct HistoryIconService {
               let rawHTML = String(data: data, encoding: .utf8) else {
             return nil
         }
-        // shoebox JSON 里斜杠可能被转义，先还原
         let html = rawHTML.replacingOccurrences(of: "\\/", with: "/")
         guard let asset = Self.extractArtworkAsset(from: html) else { return nil }
         let canonical = "https://is1-ssl.mzstatic.com/image/thumb/\(asset)/1024x1024bb.jpg"
-        return (canonical, Self.extractVersion(from: html))
+        return (canonical, asset, Self.extractVersion(from: html))
     }
 
-    /// 从存档 HTML 里提取图标资产路径（PurpleNNN/...，不含尺寸段）。
-    /// 优先级：og:image → artwork 字段附近 → 第一个 PurpleNNN 资产（截图是 PurpleSource，要排除）。
     static func extractArtworkAsset(from html: String) -> String? {
         if let og = firstMatch(in: html, pattern: #"property="og:image"[^>]*content="([^"]+)""#),
            let asset = assetBase(from: og) {
@@ -342,14 +345,9 @@ struct HistoryIconService {
         return nil
     }
 
-    /// 把各种历史链接形式归一成资产基路径：
-    /// - .../Purple41/v4/3b/80/3e/<uuid>/icon175x175.jpeg（r30 旧式）→ Purple41/v4/3b/80/3e/<uuid>/source
-    /// - .../Purple127/v4/.../<uuid>/source/175x175bb.jpg → Purple127/v4/.../<uuid>/source
-    /// - .../Purple221/v4/.../<uuid>/AppIcon....png/512x512bb.jpg → Purple221/v4/.../<uuid>/AppIcon....png
     static func assetBase(from raw: String) -> String? {
         guard let start = raw.range(of: "Purple") else { return nil }
         var path = String(raw[start.lowerBound...])
-        // 截断到资产相关部分
         for marker in ["\"", "'", " ", "\\", "<", ">", "?", "&"] {
             if let cut = path.range(of: marker) {
                 path = String(path[..<cut.lowerBound])
@@ -362,15 +360,12 @@ struct HistoryIconService {
         if let pngRange = path.range(of: ".png") {
             return String(path[..<pngRange.upperBound])
         }
-        if let jpegRange = path.range(of: ".jpeg") {
-            let dir = String(path[..<jpegRange.lowerBound])
-            guard let lastSlash = dir.lastIndex(of: "/") else { return nil }
-            return String(dir[..<lastSlash]) + "/source"
-        }
-        if let jpgRange = path.range(of: ".jpg") {
-            let dir = String(path[..<jpgRange.lowerBound])
-            guard let lastSlash = dir.lastIndex(of: "/") else { return nil }
-            return String(dir[..<lastSlash]) + "/source"
+        for ext in [".jpeg", ".jpg"] {
+            if let extRange = path.range(of: ext) {
+                let dir = String(path[..<extRange.lowerBound])
+                guard let lastSlash = dir.lastIndex(of: "/") else { return nil }
+                return String(dir[..<lastSlash]) + "/source"
+            }
         }
         return nil
     }
@@ -389,6 +384,96 @@ struct HistoryIconService {
         return String(text[range])
     }
 
+    // MARK: Legacy planning
+
+    private struct CopyPlanItem {
+        var version: LegacyVersion
+        var copyId: String
+        var sortKey: Date
+    }
+
+    private func legacyVersionList(trackId: Int) async -> [LegacyVersion] {
+        var versions: [LegacyVersion] = []
+        var nextURL: URL? = URL(string: "https://legacystore.app/api/v1/apps/\(trackId)/versions")
+        var pages = 0
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        while let url = nextURL, pages < 3 {
+            pages += 1
+            guard let (data, response) = try? await session.data(from: url),
+                  let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let page = try? decoder.decode(LegacyVersionsResponse.self, from: data) else {
+                break
+            }
+            versions += page.data ?? []
+            nextURL = page.nextUrl.flatMap { URL(string: $0) }
+        }
+        return versions
+    }
+
+    /// 近一年版本全部取；更早版本在总量可控时也全部取，否则均匀抽样。
+    private func plannedCopyFetches(versions: [LegacyVersion]) -> [CopyPlanItem] {
+        // 列表是新→旧；先算排序键：无日期的版本用相邻有日期版本推算
+        var sortKeys: [Date] = []
+        var ceiling: Date? = nil
+        for version in versions {
+            if let date = version.date {
+                ceiling = date
+                sortKeys.append(date)
+            } else if let ceiling {
+                sortKeys.append(ceiling.addingTimeInterval(24 * 3600))
+            } else {
+                sortKeys.append(Date())
+            }
+        }
+        let yearAgo = Date().addingTimeInterval(-400 * 24 * 3600)
+        var items: [CopyPlanItem] = []
+        for (index, version) in versions.enumerated() {
+            guard let copyId = version.copies?.first?.ipaId else { continue }
+            items.append(CopyPlanItem(version: version, copyId: copyId, sortKey: sortKeys[index]))
+        }
+        let recent = items.filter { $0.sortKey >= yearAgo }
+        let older = items.filter { $0.sortKey < yearAgo }
+        let olderBudget = max(0, 80 - recent.count)
+        let olderPicked = older.count > olderBudget ? Self.sample(older, maxCount: olderBudget) : older
+        return (olderPicked + recent).sorted { $0.sortKey < $1.sortKey }
+    }
+
+    private func legacyCopyIcon(copyId: String) async -> String? {
+        guard let url = URL(string: "https://legacystore.app/api/v1/copies/\(copyId)"),
+              let (data, response) = try? await session.data(from: url),
+              let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            return nil
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let detail = try? decoder.decode(LegacyCopyDetail.self, from: data) else { return nil }
+        return detail.copy?.binary?.iconUrl ?? detail.binary?.iconUrl
+            ?? detail.copy?.iconUrl ?? detail.iconUrl
+    }
+
+    private func isRealImage(_ urlString: String) async -> Bool {
+        guard let url = URL(string: urlString),
+              let (data, response) = try? await session.data(from: url),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int else {
+            return false
+        }
+        return width > 8
+    }
+
+    private static func sample<T>(_ items: [T], maxCount: Int) -> [T] {
+        guard items.count > maxCount, maxCount > 1 else { return items }
+        var picked: [T] = []
+        let step = Double(items.count - 1) / Double(maxCount - 1)
+        for i in 0..<maxCount {
+            picked.append(items[Int((Double(i) * step).rounded())])
+        }
+        return picked
+    }
+
     // MARK: Cache
 
     private struct HistoryCache: Codable {
@@ -398,7 +483,7 @@ struct HistoryIconService {
 
     private func cacheURL(trackId: Int) -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("history-icons-\(trackId).json")
+            .appendingPathComponent("history-icons-v2-\(trackId).json")
     }
 
     func loadCache(trackId: Int) -> [HistoricalIcon]? {
