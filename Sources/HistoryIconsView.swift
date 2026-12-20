@@ -136,11 +136,14 @@ struct HistoryIconsView: View {
     }
 
     private func load(force: Bool) async {
-        if !force, let cached = service.loadCache(trackId: app.trackId),
-           let age = service.cacheAge(trackId: app.trackId), age < 7 * 24 * 3600 {
+        // 有缓存先展示（哪怕已过期），新鲜才直接返回；
+        // 过期则带着旧结果在后台刷新，不让用户对着空白等。
+        if !force, let cached = service.loadCache(trackId: app.trackId) {
             icons = cached
             loadedOnce = true
-            return
+            if let age = service.cacheAge(trackId: app.trackId), age < 7 * 24 * 3600 {
+                return
+            }
         }
         isLoading = true
         progressDone = 0
@@ -149,8 +152,11 @@ struct HistoryIconsView: View {
             progressDone = done
             progressTotal = total
         }
-        icons = result
-        service.saveCache(trackId: app.trackId, icons: result)
+        // 抓取失败返回空时不覆盖已有结果和缓存
+        if !result.isEmpty {
+            icons = result
+            service.saveCache(trackId: app.trackId, icons: result)
+        }
         isLoading = false
         loadedOnce = true
     }
