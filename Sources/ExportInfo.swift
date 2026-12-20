@@ -33,8 +33,4 @@ extension AppResult {
         }
         return text
     }
-
-    static func catalogText(for apps: [AppResult]) -> String {
-        apps.map(\.catalogText).joined(separator: "\n\n")
-    }
 }

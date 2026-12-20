@@ -6,8 +6,8 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    MARKETING_VERSION: "1.2.4"
-    CURRENT_PROJECT_VERSION: "10"
+    MARKETING_VERSION: "1.3.0"
+    CURRENT_PROJECT_VERSION: "13"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -20,7 +20,7 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleDisplayName: 图标猎手
+        CFBundleDisplayName: 图标册
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

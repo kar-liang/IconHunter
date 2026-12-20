@@ -14,9 +14,6 @@ struct HistoryIconsView: View {
     private let service = HistoryIconService()
     private let columns = [GridItem(.adaptive(minimum: 104), spacing: 12)]
 
-    private var recentIcons: [HistoricalIcon] { icons.filter(\.isRecentYear) }
-    private var olderIcons: [HistoricalIcon] { icons.filter { !$0.isRecentYear } }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -37,13 +34,9 @@ struct HistoryIconsView: View {
                     .padding(.vertical, 24)
                 }
 
-                if !recentIcons.isEmpty {
-                    sectionHeader("近一年版本", count: recentIcons.reduce(0) { $0 + max($1.versions.count, 1) })
-                    grid(recentIcons)
-                }
-                if !olderIcons.isEmpty {
-                    sectionHeader("更早的图标", count: nil)
-                    grid(olderIcons)
+                if !icons.isEmpty {
+                    sectionHeader("近 12 个月版本", count: icons.reduce(0) { $0 + max($1.versions.count, 1) })
+                    grid(icons)
                 }
 
                 if loadedOnce && icons.isEmpty && !isLoading {
@@ -56,7 +49,7 @@ struct HistoryIconsView: View {
                 }
 
                 if !icons.isEmpty {
-                    Text("近一年按每个存档到的版本取图标，连续使用同一张图标的版本会合并显示；个别版本若存档没抓到会缺失。Legacy 存档覆盖的 App 可精确到每个版本。")
+                    Text("只查近 12 个月：按每个存档到的版本取图标，连续使用同一张图标的版本会合并显示；个别版本若存档没抓到会缺失。Legacy 存档覆盖的 App 可精确到每个版本。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

@@ -60,11 +60,6 @@ struct HistoricalIcon: Identifiable, Codable, Hashable {
             return nil
         }
     }
-
-    var isRecentYear: Bool {
-        guard let ref = lastDate ?? firstDate else { return false }
-        return ref >= Date().addingTimeInterval(-366 * 24 * 3600)
-    }
 }
 
 enum HistoryDateParser {
@@ -143,7 +138,7 @@ struct HistoryIconService {
 
     func fetch(app: AppResult, country: String,
                progress: (@MainActor (Int, Int) -> Void)? = nil) async -> [HistoricalIcon] {
-        // 先收集计划：Wayback 近一年快照 + 更早年份快照 + Legacy 版本列表
+        // 先收集计划：Wayback 近 12 个月快照 + Legacy 版本列表
         let snapshots = await plannedSnapshots(app: app, country: country)
         let legacyVersions = await legacyVersionList(trackId: app.trackId)
         let copyPlan = plannedCopyFetches(versions: legacyVersions)
@@ -239,8 +234,14 @@ struct HistoryIconService {
         }
         await tick()
 
-        // 快照没直接标出版本的，按版本时间线的日期窗口补标
-        let timelineSorted = timeline.sorted { $0.value < $1.value }
+        // 只保留近 12 个月的时间线（另留窗口开始时正在用的一个版本），
+        // 再按日期窗口给没标出版本的快照补标
+        let yearAgo = Date().addingTimeInterval(-366 * 24 * 3600)
+        let sortedAll = timeline.sorted { $0.value < $1.value }
+        var timelineSorted = sortedAll.filter { $0.value >= yearAgo }
+        if let boundary = sortedAll.last(where: { $0.value < yearAgo }) {
+            timelineSorted.insert(boundary, at: 0)
+        }
         if !timelineSorted.isEmpty {
             for i in observations.indices where observations[i].version == nil {
                 if let d = observations[i].date,
@@ -358,25 +359,14 @@ struct HistoryIconService {
         return decoded.results.first.flatMap { Self.slugAndCountry(from: $0.trackViewUrl)?.slug }
     }
 
-    /// 收集要查的 CDX URL 形式。无 slug 形式只有跳转快照（淘宝近一年约 16 天），
+    /// 收集要查的 CDX URL 形式。只查近 12 个月，所以只用 apps 域
+    /// 带 slug 的形式：无 slug 形式只有跳转快照（200 快照为 0），
     /// 带 slug 的形式是 200 直达页（淘宝并集约 136 天），是覆盖率的关键。
-    /// 实测（2026-12-20）单次 CDX 精确查询约 0.5–3 秒，通配查询不可用，
-    /// 所以按覆盖价值裁剪：近一年只查 apps 域 slug 形式（无 slug 形式
-    /// 200 快照为 0）；更早年份查全部形式，但地区收窄到几个主要商店区
-    /// （同一时代的图标资产各区基本一致），另补 itunes 时代带 ?mt=8 的形式。
-    private func cdxCandidates(app: AppResult, country: String) async -> (recent: [String], older: [String]) {
+    /// 实测（2026-12-20）单次 CDX 精确查询约 0.5–3 秒，通配查询不可用。
+    private func cdxCandidates(app: AppResult, country: String) async -> [String] {
         let trackId = app.trackId
         let cc = country.lowercased()
-        let base = [
-            "itunes.apple.com/app/id\(trackId)",
-            "itunes.apple.com/\(cc)/app/id\(trackId)",
-            "apps.apple.com/app/id\(trackId)",
-            "apps.apple.com/\(cc)/app/id\(trackId)",
-            "itunes.apple.com/app/id\(trackId)?mt=8",
-            "itunes.apple.com/\(cc)/app/id\(trackId)?mt=8",
-        ]
         var appsForms: [String] = []
-        var olderForms: [String] = []
 
         var slugs: [(slug: String, origin: String?)] = []
         if let found = Self.slugAndCountry(from: app.trackViewUrl) {
@@ -409,33 +399,17 @@ struct HistoryIconService {
             for region in allRegions {
                 appsForms.append("apps.apple.com/\(region)/app/\(pathSlug)/id\(trackId)")
             }
-            // 更早年份：地区收窄，apps 与 itunes 两域都查
-            var olderRegions = isASCII ? ["us", "gb", "au", "hk"] : ["cn", "tw", "hk", "sg"]
-            if let origin = entry.origin, !olderRegions.contains(origin) {
-                olderRegions.append(origin)
-            }
-            if !olderRegions.contains(cc) { olderRegions.append(cc) }
-            for region in olderRegions {
-                olderForms.append("apps.apple.com/\(region)/app/\(pathSlug)/id\(trackId)")
-                olderForms.append("itunes.apple.com/\(region)/app/\(pathSlug)/id\(trackId)")
-            }
-            // itunes 时代的商店链接常带 ?mt=8，CDX 里是独立形式
-            olderForms.append("itunes.apple.com/\(cc)/app/\(pathSlug)/id\(trackId)?mt=8")
-            if let origin = entry.origin, origin != cc {
-                olderForms.append("itunes.apple.com/\(origin)/app/\(pathSlug)/id\(trackId)?mt=8")
-            }
         }
 
         func deduped(_ list: [String]) -> [String] {
             var seen = Set<String>()
             return list.filter { seen.insert($0).inserted }
         }
-        return (recent: deduped(appsForms),
-                older: deduped(base + olderForms))
+        return deduped(appsForms)
     }
 
     private func plannedSnapshots(app: AppResult, country: String) async -> [Snapshot] {
-        let candidateSets = await cdxCandidates(app: app, country: country)
+        let forms = await cdxCandidates(app: app, country: country)
         let yearAgo = Date().addingTimeInterval(-366 * 24 * 3600)
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd"
@@ -443,38 +417,30 @@ struct HistoryIconService {
         let fromParam = fmt.string(from: yearAgo)
 
         // 候选形式多，逐个串行查 CDX 会让「正在查询存档…」停留太久；
-        // 近一年与更早年份的查询合成一个任务池，按 6 个一组并发。
-        var jobs: [(url: String, recent: Bool)] = candidateSets.recent.map { ($0, true) }
-        jobs += candidateSets.older.map { ($0, false) }
+        // 按 6 个一组并发。
         var recent: [Snapshot] = []
-        var older: [Snapshot] = []
         var start = 0
-        while start < jobs.count {
+        while start < forms.count {
             let base = start
-            let chunk = Array(jobs[base..<min(base + 6, jobs.count)])
-            let fetched = await withTaskGroup(of: (Bool, [Snapshot]).self) { group in
-                for job in chunk {
+            let chunk = Array(forms[base..<min(base + 6, forms.count)])
+            let fetched = await withTaskGroup(of: [Snapshot].self) { group in
+                for form in chunk {
                     group.addTask {
-                        if job.recent {
-                            return (true, await self.cdxSnapshots(url: job.url, collapse: "timestamp:8", from: fromParam, to: nil, limit: 500))
-                        }
-                        return (false, await self.cdxSnapshots(url: job.url, collapse: "timestamp:6", from: nil, to: fromParam, limit: 500))
+                        await self.cdxSnapshots(url: form, collapse: "timestamp:8", from: fromParam, to: nil, limit: 500)
                     }
                 }
-                var results: [(Bool, [Snapshot])] = []
+                var results: [[Snapshot]] = []
                 for await item in group { results.append(item) }
                 return results
             }
-            for (isRecent, snaps) in fetched {
-                if isRecent { recent += snaps } else { older += snaps }
-            }
+            for snaps in fetched { recent += snaps }
             start += 6
-            if start < jobs.count {
+            if start < forms.count {
                 try? await Task.sleep(nanoseconds: 300_000_000)
             }
         }
 
-        // 近一年：按天去重（优先 200），全部保留（上限 160，超出均匀抽样）
+        // 近 12 个月：按天去重（优先 200），全部保留（上限 160，超出均匀抽样）
         var byDay: [String: Snapshot] = [:]
         for snap in recent.sorted(by: { $0.timestamp < $1.timestamp }) {
             let day = String(snap.timestamp.prefix(8))
@@ -503,18 +469,7 @@ struct HistoryIconService {
             recentPicked = Self.sample(recentPicked, maxCount: 160)
         }
 
-        // 更早：每年取一个（优先 200）
-        var byYear: [String: Snapshot] = [:]
-        for snap in older.sorted(by: { $0.timestamp < $1.timestamp }) {
-            guard let date = snap.date, date < yearAgo else { continue }
-            let year = String(snap.timestamp.prefix(4))
-            if let existing = byYear[year] {
-                if existing.status != "200" && snap.status == "200" { byYear[year] = snap }
-            } else {
-                byYear[year] = snap
-            }
-        }
-        return (byYear.values.sorted { $0.timestamp < $1.timestamp } + recentPicked)
+        return recentPicked
     }
 
     private func cdxSnapshots(url: String, collapse: String, from: String?, to: String?, limit: Int) async -> [Snapshot] {
@@ -753,7 +708,7 @@ struct HistoryIconService {
         return versions
     }
 
-    /// 近一年版本全部取；更早版本在总量可控时也全部取，否则均匀抽样。
+    /// 近 12 个月版本全部取，另保留窗口开始时正在用的一个版本。
     private func plannedCopyFetches(versions: [LegacyVersion]) -> [CopyPlanItem] {
         // 列表是新→旧；先算排序键：无日期的版本用相邻有日期版本推算
         var sortKeys: [Date] = []
@@ -768,17 +723,18 @@ struct HistoryIconService {
                 sortKeys.append(Date())
             }
         }
-        let yearAgo = Date().addingTimeInterval(-400 * 24 * 3600)
+        let yearAgo = Date().addingTimeInterval(-366 * 24 * 3600)
         var items: [CopyPlanItem] = []
         for (index, version) in versions.enumerated() {
             guard let copyId = version.copies?.first?.ipaId else { continue }
             items.append(CopyPlanItem(version: version, copyId: copyId, sortKey: sortKeys[index]))
         }
-        let recent = items.filter { $0.sortKey >= yearAgo }
-        let older = items.filter { $0.sortKey < yearAgo }
-        let olderBudget = max(0, 80 - recent.count)
-        let olderPicked = older.count > olderBudget ? Self.sample(older, maxCount: olderBudget) : older
-        return (olderPicked + recent).sorted { $0.sortKey < $1.sortKey }
+        // 只查近 12 个月；窗口开始时正在用的版本保留一个，窗口起点的图标才有着落
+        var planned = items.filter { $0.sortKey >= yearAgo }
+        if let boundary = items.filter({ $0.sortKey < yearAgo }).max(by: { $0.sortKey < $1.sortKey }) {
+            planned.append(boundary)
+        }
+        return planned.sorted { $0.sortKey < $1.sortKey }
     }
 
     private func legacyCopyIcon(copyId: String) async -> String? {
@@ -833,7 +789,7 @@ struct HistoryIconService {
 
     private func cacheURL(trackId: Int) -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("history-icons-v3-\(trackId).json")
+            .appendingPathComponent("history-icons-v4-\(trackId).json")
     }
 
     func loadCache(trackId: Int) -> [HistoricalIcon]? {

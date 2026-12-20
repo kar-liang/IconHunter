@@ -51,16 +51,6 @@ struct APIClient {
         return try await fetch(comps)
     }
 
-    /// 一次查多个 App ID（接口支持逗号分隔批量 lookup）。
-    func lookupBatch(ids: [Int], country: String) async throws -> [AppResult] {
-        var comps = URLComponents(string: "https://itunes.apple.com/lookup")
-        comps?.queryItems = [
-            URLQueryItem(name: "id", value: ids.map(String.init).joined(separator: ",")),
-            URLQueryItem(name: "country", value: country),
-        ]
-        return try await fetch(comps)
-    }
-
     /// 按开发者查其全部 App。
     func lookupArtist(artistId: Int, country: String, platform: Platform) async throws -> [AppResult] {
         var comps = URLComponents(string: "https://itunes.apple.com/lookup")
@@ -71,45 +61,6 @@ struct APIClient {
             URLQueryItem(name: "limit", value: "200"),
         ]
         return try await fetch(comps)
-    }
-
-    /// 批量解析多行输入：链接/ID 走批量 lookup，Bundle ID 逐个查，关键词取搜索第一名。
-    func resolveBatch(input: String, country: String, platform: Platform) async throws -> [AppResult] {
-        let lines = input
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-
-        var ids: [Int] = []
-        var bundleIds: [String] = []
-        var keywords: [String] = []
-        for line in lines {
-            if let id = Self.extractAppID(from: line) {
-                ids.append(id)
-            } else if Self.looksLikeBundleID(line) {
-                bundleIds.append(line)
-            } else {
-                keywords.append(line)
-            }
-        }
-
-        var collected: [AppResult] = []
-        if !ids.isEmpty {
-            collected += (try? await lookupBatch(ids: ids, country: country)) ?? []
-        }
-        for bundleId in bundleIds {
-            collected += (try? await lookup(bundleId: bundleId, country: country)) ?? []
-        }
-        for keyword in keywords {
-            if let first = (try? await search(term: keyword, country: country, platform: platform))?.first {
-                collected.append(first)
-            }
-        }
-
-        var seen = Set<Int>()
-        let deduped = collected.filter { seen.insert($0.trackId).inserted }
-        if deduped.isEmpty { throw APIError.empty }
-        return deduped
     }
 
     /// 智能解析输入：App Store 链接 / 数字 ID / Bundle ID 都能认，认不出就按关键词搜索。

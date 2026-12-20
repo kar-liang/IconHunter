@@ -8,12 +8,6 @@ struct ContentView: View {
             Tab("搜索", systemImage: "magnifyingglass") {
                 SearchView()
             }
-            Tab("批量", systemImage: "square.stack.3d.up") {
-                BatchView()
-            }
-            Tab("收藏", systemImage: "star") {
-                FavoritesView()
-            }
             Tab("历史", systemImage: "clock.arrow.circlepath") {
                 HistoryView()
             }
@@ -135,7 +129,7 @@ struct SearchView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
             }
-            .navigationTitle("图标猎手")
+            .navigationTitle("图标册")
             .navigationDestination(for: AppResult.self) { app in
                 AppDetailView(app: app)
             }
@@ -332,40 +326,6 @@ struct CountryPickerView: View {
         }
         .navigationTitle("商店地区")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct FavoritesView: View {
-    @Environment(IconStore.self) private var store
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if store.favorites.isEmpty {
-                    ContentUnavailableView("还没有收藏", systemImage: "star",
-                                           description: Text("在 App 详情页点星标收藏，方便下次直接拿图标"))
-                } else {
-                    ScrollView {
-                        GlassEffectContainer(spacing: 10) {
-                            VStack(spacing: 10) {
-                                ForEach(store.favorites) { app in
-                                    NavigationLink(value: app) {
-                                        AppCard(app: app)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 24)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("收藏")
-            .navigationDestination(for: AppResult.self) { app in
-                AppDetailView(app: app)
-            }
-        }
     }
 }
 

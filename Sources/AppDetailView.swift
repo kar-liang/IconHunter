@@ -29,7 +29,7 @@ struct AppDetailView: View {
                     HStack {
                         Label("历史图标", systemImage: "clock.arrow.circlepath")
                         Spacer()
-                        Text("历代版本图标")
+                        Text("近 12 个月版本图标")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")
@@ -65,13 +65,6 @@ struct AppDetailView: View {
         .navigationTitle(app.trackName)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    store.toggleFavorite(app)
-                } label: {
-                    Image(systemName: store.isFavorite(app) ? "star.fill" : "star")
-                }
-            }
             if isWorking {
                 ToolbarItem(placement: .topBarTrailing) {
                     ProgressView()
