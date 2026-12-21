@@ -38,6 +38,7 @@ struct AppDetailView: View {
                     }
                     .padding(14)
                     .glassCard(cornerRadius: 18, interactive: true)
+                    .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 if let artistId = app.artistId {
@@ -54,6 +55,7 @@ struct AppDetailView: View {
                         }
                         .padding(14)
                         .glassCard(cornerRadius: 18, interactive: true)
+                        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }

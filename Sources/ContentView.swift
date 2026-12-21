@@ -62,6 +62,8 @@ struct AppCard: View {
         }
         .padding(12)
         .glassCard(cornerRadius: 18, interactive: true)
+        // 整张卡片可点：不给命中形状时 NavigationLink 只有文字/图标处响应，空白处点不动
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 

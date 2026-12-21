@@ -122,6 +122,7 @@ struct HistoryIconsView: View {
                     .padding(10)
                     .frame(maxWidth: .infinity)
                     .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20))
+                    .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
