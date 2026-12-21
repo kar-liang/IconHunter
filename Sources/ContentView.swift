@@ -161,6 +161,8 @@ struct SearchView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.tertiary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -204,6 +206,7 @@ struct SearchView: View {
                             .padding(.vertical, 6)
                             .frame(maxWidth: .infinity)
                             .glassEffect(.regular.interactive(), in: Capsule())
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -235,6 +238,8 @@ struct SearchView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary)
                 }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 

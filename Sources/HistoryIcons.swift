@@ -223,6 +223,14 @@ struct HistoryIconService {
             legacyIndex += 6
         }
 
+        // 计划了快照/版本抓取却一张都没拿到（限流、网络或提取全失败）：
+        // 按抓取失败处理，返回空让界面保留旧结果且不写缓存，
+        // 免得只剩当前版的坏结果被缓存 7 天。真没历史的 App
+        // （计划数为 0）不受影响，照常只显示当前版。
+        if snapshots.count + copyPlan.count > 0, observations.isEmpty {
+            return []
+        }
+
         // 当前版本图标兜底
         if let rawArtwork = app.artworkUrl512 ?? app.artworkUrl100,
            let asset = Self.assetBase(from: rawArtwork) {
@@ -522,11 +530,12 @@ struct HistoryIconService {
         guard let url = URL(string: replay) else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        // Wayback 回放偶尔 429/5xx 或超时，隔 1.2 秒重试一次，
-        // 免得一张快照失败就少一个版本。
-        for attempt in 0..<2 {
+        // Wayback 回放偶尔 429/5xx 或超时：退避重试三次（1.2/3/6 秒），
+        // 连着抓两个 App 时限流窗口更长，一次重试不够。
+        let backoffs: [UInt64] = [1_200_000_000, 3_000_000_000, 6_000_000_000]
+        for attempt in 0..<4 {
             if attempt > 0 {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                try? await Task.sleep(nanoseconds: backoffs[attempt - 1])
             }
             guard let (data, response) = try? await session.data(for: request),
                   let http = response as? HTTPURLResponse else {
@@ -548,9 +557,13 @@ struct HistoryIconService {
     }
 
     static func extractArtworkAsset(from html: String) -> String? {
-        if let og = firstMatch(in: html, pattern: #"property="og:image"[^>]*content="([^"]+)""#),
-           let asset = assetBase(from: og) {
-            return asset
+        // og:image 两种属性顺序都认（property 在前 / content 在前）
+        for pattern in [#"property="og:image"[^>]*content="([^"]+)""#,
+                        #"content="([^"]+)"[^>]*property="og:image""#] {
+            if let og = firstMatch(in: html, pattern: pattern),
+               let asset = assetBase(from: og) {
+                return asset
+            }
         }
         if let artworkRange = html.range(of: "\"artwork\"") {
             let window = String(html[artworkRange.lowerBound...].prefix(600))
@@ -790,7 +803,7 @@ struct HistoryIconService {
 
     private func cacheURL(trackId: Int) -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("history-icons-v5-\(trackId).json")
+            .appendingPathComponent("history-icons-v6-\(trackId).json")
     }
 
     func loadCache(trackId: Int) -> [HistoricalIcon]? {
