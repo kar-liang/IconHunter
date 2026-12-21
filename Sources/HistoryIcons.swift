@@ -575,15 +575,20 @@ struct HistoryIconService {
     }
 
     static func firstPurpleAsset(in text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: #"Purple\d+/[^"'\s]+"#) else { return nil }
+        // 成品图标（Purple211/…/AppIcon…）与分层图标源（PurpleSource211/…/Placeholder.mill）都认；
+        // 优先图标味的候选（AppIcon/.mill），免得先撞上截图素材。
+        guard let regex = try? NSRegularExpression(pattern: #"Purple(?:Source)?\d+/[^"'\s]+"#) else { return nil }
         let range = NSRange(text.startIndex..., in: text)
+        var fallback: String?
         for match in regex.matches(in: text, range: range) {
             guard let r = Range(match.range, in: text) else { continue }
-            if let asset = assetBase(from: String(text[r])) {
+            guard let asset = assetBase(from: String(text[r])) else { continue }
+            if asset.contains("AppIcon") || asset.contains(".mill") {
                 return asset
             }
+            if fallback == nil { fallback = asset }
         }
-        return nil
+        return fallback
     }
 
     static func assetBase(from raw: String) -> String? {
@@ -594,9 +599,14 @@ struct HistoryIconService {
                 path = String(path[..<cut.lowerBound])
             }
         }
-        // PurpleSource 是分层图标的源文件、Placeholder 是占位图，都不是成品图标
-        guard path.hasPrefix("Purple"), !path.hasPrefix("PurpleSource"),
-              !path.contains("Placeholder") else { return nil }
+        // 分层图标源（PurpleSource…/Placeholder.mill）：mzstatic 可直接渲染成成品图，
+        // 2026 型商店页的图标只以这种形式出现，必须认。.mill 之外的 PurpleSource
+        // 是截图源文件、普通 Placeholder 是占位图，都不认。
+        if path.hasPrefix("PurpleSource") {
+            guard let millRange = path.range(of: ".mill") else { return nil }
+            return String(path[..<millRange.upperBound])
+        }
+        guard path.hasPrefix("Purple"), !path.contains("Placeholder") else { return nil }
         if let sourceRange = path.range(of: "/source/") {
             return String(path[..<sourceRange.upperBound].dropLast())
         }
@@ -803,7 +813,7 @@ struct HistoryIconService {
 
     private func cacheURL(trackId: Int) -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("history-icons-v6-\(trackId).json")
+            .appendingPathComponent("history-icons-v7-\(trackId).json")
     }
 
     func loadCache(trackId: Int) -> [HistoricalIcon]? {
