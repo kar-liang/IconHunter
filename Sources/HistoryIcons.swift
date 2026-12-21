@@ -234,13 +234,17 @@ struct HistoryIconService {
         }
         await tick()
 
-        // 只保留近 12 个月的时间线（另留窗口开始时正在用的一个版本），
+        // 只保留近 12 个月的时间线（严格：窗口外版本一律不进清单），
         // 再按日期窗口给没标出版本的快照补标
         let yearAgo = Date().addingTimeInterval(-366 * 24 * 3600)
-        let sortedAll = timeline.sorted { $0.value < $1.value }
-        var timelineSorted = sortedAll.filter { $0.value >= yearAgo }
-        if let boundary = sortedAll.last(where: { $0.value < yearAgo }) {
-            timelineSorted.insert(boundary, at: 0)
+        let timelineSorted = timeline.sorted { $0.value < $1.value }
+            .filter { $0.value >= yearAgo }
+        // 快照页上标出的版本若发布在窗口外（如窗口起点仍在用的旧版），清掉标记：
+        // 图标本身保留（窗口内被看到过），版本归属交给窗口内时间线补全
+        for i in observations.indices {
+            if let v = observations[i].version, let d = timeline[v], d < yearAgo {
+                observations[i].version = nil
+            }
         }
         if !timelineSorted.isEmpty {
             for i in observations.indices where observations[i].version == nil {
@@ -708,7 +712,7 @@ struct HistoryIconService {
         return versions
     }
 
-    /// 近 12 个月版本全部取，另保留窗口开始时正在用的一个版本。
+    /// 只取近 12 个月发布的版本（严格窗口，窗口外版本不取）。
     private func plannedCopyFetches(versions: [LegacyVersion]) -> [CopyPlanItem] {
         // 列表是新→旧；先算排序键：无日期的版本用相邻有日期版本推算
         var sortKeys: [Date] = []
@@ -729,12 +733,9 @@ struct HistoryIconService {
             guard let copyId = version.copies?.first?.ipaId else { continue }
             items.append(CopyPlanItem(version: version, copyId: copyId, sortKey: sortKeys[index]))
         }
-        // 只查近 12 个月；窗口开始时正在用的版本保留一个，窗口起点的图标才有着落
-        var planned = items.filter { $0.sortKey >= yearAgo }
-        if let boundary = items.filter({ $0.sortKey < yearAgo }).max(by: { $0.sortKey < $1.sortKey }) {
-            planned.append(boundary)
-        }
-        return planned.sorted { $0.sortKey < $1.sortKey }
+        // 只查近 12 个月发布的版本，窗口外的一律不取
+        return items.filter { $0.sortKey >= yearAgo }
+            .sorted { $0.sortKey < $1.sortKey }
     }
 
     private func legacyCopyIcon(copyId: String) async -> String? {
@@ -789,7 +790,7 @@ struct HistoryIconService {
 
     private func cacheURL(trackId: Int) -> URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("history-icons-v4-\(trackId).json")
+            .appendingPathComponent("history-icons-v5-\(trackId).json")
     }
 
     func loadCache(trackId: Int) -> [HistoricalIcon]? {
